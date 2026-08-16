@@ -1,0 +1,60 @@
+# bid-docx-checker
+
+用于检查 `docx` 文档中的常见格式问题，并输出 `csv` 报告。
+
+## 运行前提
+
+- Windows
+- Microsoft Word
+- Python
+- `pywin32`
+
+安装 `pywin32`：
+
+```bash
+pip install pywin32
+```
+
+## 使用方法
+
+1. 将 `run-bid-docx-checker.bat` 和 `bid-docx-checker.py` 放在同一目录。
+2. 把要检查的 `docx` 文件拖到 `run-bid-docx-checker.bat` 上。
+3. 等待扫描完成。
+
+也可以命令行运行：
+
+```bash
+python bid-docx-checker.py "你的文档.docx"
+```
+
+## 检查内容
+
+- 空格
+- 空段落
+- 非中文标点
+- 加粗
+- 加色
+- 倾斜
+- 下划线
+- 页行数不是 23 行
+
+说明：
+
+- 小数点如 `1.9` 中的 `.` 不会按英文标点报错。
+- 若 `XML` 段落数和 `Word` 段落数不一致，程序仍会继续扫描全部 `Word` 段落。
+
+## 输出结果
+
+扫描完成后，会在原文档同目录生成：
+
+```text
+原文件名_scan_report.csv
+```
+
+报告字段：
+
+- 页码
+- 行号
+- 位置
+- 问题
+- 内容
