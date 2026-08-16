@@ -9,6 +9,19 @@
 - Python
 - `pywin32`
 
+如果没有安装 Python：
+
+1. 访问 `https://www.python.org/downloads/windows/`
+2. 下载并安装最新版 Python
+3. 安装时勾选 `Add Python to PATH`
+4. 安装完成后，在命令行执行：
+
+```bash
+python --version
+```
+
+如果能显示版本号，说明安装成功。
+
 安装 `pywin32`：
 
 ```bash
