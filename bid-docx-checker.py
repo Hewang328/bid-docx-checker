@@ -5,10 +5,12 @@ import unicodedata
 import zipfile
 import xml.etree.ElementTree as ET
 
+import pywintypes
 import win32com.client as win32
 
 
 NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+PKG_NS = {"pkg": "http://schemas.microsoft.com/office/2006/xmlPackage"}
 
 WD_GOTO_PAGE = 1
 WD_GOTO_ABSOLUTE = 1
@@ -112,17 +114,39 @@ def extract_paragraph_items(docx_path):
     if body is None:
         return []
 
-    items = []
-    for para in body.iterfind(".//w:p", NS):
-        runs = []
-        text_parts = []
-        for run in iter_run_elements(para):
-            run_text = text_of_run(run)
-            if run_text:
-                runs.append(run_text)
-                text_parts.append(run_text)
-        items.append({"text": "".join(text_parts), "runs": runs})
-    return items
+    return [paragraph_item_from_node(para) for para in body.iterfind(".//w:p", NS)]
+
+
+def paragraph_item_from_node(para):
+    runs = []
+    text_parts = []
+    for run in iter_run_elements(para):
+        run_text = text_of_run(run)
+        if run_text:
+            runs.append(run_text)
+            text_parts.append(run_text)
+    return {"text": "".join(text_parts), "runs": runs}
+
+
+def extract_word_open_xml_paragraph_item(flat_xml: str):
+    root = ET.fromstring(flat_xml)
+    part = None
+    pkg_name = "{http://schemas.microsoft.com/office/2006/xmlPackage}name"
+    for child in list(root):
+        if local_name(child.tag) != "part":
+            continue
+        if child.attrib.get(pkg_name) == "/word/document.xml":
+            part = child
+            break
+
+    if part is None or not list(part):
+        return None
+
+    xml_data = list(part)[0]
+    para = xml_data.find(".//w:p", NS)
+    if para is None:
+        return None
+    return paragraph_item_from_node(para)
 
 
 def safe_info(rng, code) -> str:
@@ -186,6 +210,48 @@ def row(page, line, location, issues, content):
 
 def word_paragraphs(doc):
     return [doc.Paragraphs.Item(i) for i in range(1, int(doc.Paragraphs.Count) + 1)]
+
+
+def word_paragraph(doc, index):
+    return doc.Paragraphs.Item(index + 1)
+
+
+def paragraph_excerpt(text: str, limit: int = 40) -> str:
+    text = (text or "").replace("\n", " ").replace("\r", " ").replace("\x07", " ").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "..."
+
+
+def start_word():
+    word = win32.Dispatch("Word.Application")
+    word.Visible = False
+    word.DisplayAlerts = 0
+    return word
+
+
+def open_document(word, doc_path):
+    doc = word.Documents.Open(doc_path, ReadOnly=True)
+    doc.Repaginate()
+    return doc
+
+
+def safe_close_doc(doc):
+    if doc is None:
+        return
+    try:
+        doc.Close(False)
+    except Exception:
+        pass
+
+
+def safe_quit_word(word):
+    if word is None:
+        return
+    try:
+        word.Quit()
+    except Exception:
+        pass
 
 
 def find_resync(word_texts, xml_texts, word_idx, xml_idx):
@@ -257,14 +323,16 @@ def scan_page_line_counts(doc):
 
 
 def scan_paragraph_fast(doc, word_para, xml_para):
-    rows = []
     para_range = word_para.Range
-    para_start = int(para_range.Start)
-    xml_text = xml_para["text"]
-    word_text = normalize_paragraph_text(para_range.Text)
-
-    if word_text != xml_text:
+    if normalize_paragraph_text(para_range.Text) != xml_para["text"]:
         return None
+    return scan_paragraph_runs(doc, para_range, xml_para)
+
+
+def scan_paragraph_runs(doc, para_range, para_item):
+    rows = []
+    para_start = int(para_range.Start)
+    xml_text = para_item["text"]
 
     try:
         in_table = bool(para_range.Information(12))
@@ -286,7 +354,7 @@ def scan_paragraph_fast(doc, word_para, xml_para):
         return rows
 
     offset = 0
-    for run_text in xml_para["runs"]:
+    for run_text in para_item["runs"]:
         run_start = para_start + offset
         run_end = run_start + len(run_text)
         run_range = doc.Range(run_start, run_end)
@@ -326,7 +394,7 @@ def scan_paragraph_fast(doc, word_para, xml_para):
     return rows
 
 
-def scan_paragraph_fallback(doc, word_para):
+def scan_paragraph_charwise(doc, word_para):
     rows = []
     para_range = word_para.Range
     try:
@@ -372,6 +440,19 @@ def scan_paragraph_fallback(doc, word_para):
     return rows
 
 
+def scan_paragraph_fallback(doc, word_para):
+    para_range = word_para.Range
+    word_text = normalize_paragraph_text(para_range.Text)
+    try:
+        para_item = extract_word_open_xml_paragraph_item(para_range.WordOpenXML)
+    except Exception:
+        para_item = None
+
+    if para_item is not None and para_item["text"] == word_text:
+        return scan_paragraph_runs(doc, para_range, para_item)
+    return scan_paragraph_charwise(doc, word_para)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Scan a Word document.")
     parser.add_argument("docx", nargs="?", help="Path to the .docx file")
@@ -384,6 +465,7 @@ def main() -> int:
         return 1
 
     out_path = os.path.splitext(doc_path)[0] + "_scan_report.csv"
+    incomplete_out_path = os.path.splitext(doc_path)[0] + "_scan_report_INCOMPLETE.csv"
     print(f"Opening: {doc_path}")
     print("Reading DOCX structure...")
 
@@ -397,29 +479,25 @@ def main() -> int:
     print(f"Paragraphs: {len(xml_paragraphs)}")
     print("Starting Microsoft Word...")
 
+    word = None
     try:
-        word = win32.Dispatch("Word.Application")
+        word = start_word()
     except Exception as exc:
         print("Cannot start Microsoft Word.")
         print(exc)
         return 1
 
-    word.Visible = False
-    word.DisplayAlerts = 0
-
     doc = None
+    rows = []
     try:
-        doc = word.Documents.Open(doc_path, ReadOnly=True)
-        doc.Repaginate()
-        word_paras = word_paragraphs(doc)
-        word_texts = [normalize_paragraph_text(para.Range.Text) for para in word_paras]
+        doc = open_document(word, doc_path)
+        word_texts = [normalize_paragraph_text(word_paragraph(doc, i).Range.Text) for i in range(int(doc.Paragraphs.Count))]
         xml_texts = [item["text"] for item in xml_paragraphs]
 
-        if len(xml_paragraphs) != len(word_paras):
-            print(f"Warning: XML paragraphs={len(xml_paragraphs)}, Word paragraphs={len(word_paras)}")
+        if len(xml_paragraphs) != len(word_texts):
+            print(f"Warning: XML paragraphs={len(xml_paragraphs)}, Word paragraphs={len(word_texts)}")
             print("Scanning all Word paragraphs and auto-resyncing when possible.")
 
-        rows = []
         fast_ok = 0
         fallback_ok = 0
         resync_ok = 0
@@ -430,35 +508,73 @@ def main() -> int:
 
         word_idx = 0
         xml_idx = 0
-        total = len(word_paras)
+        total = len(word_texts)
+        disconnect_retries = 0
         while word_idx < total:
             if word_idx % 100 == 0:
                 print(f"Progress: {word_idx}/{total}")
 
-            if xml_idx < len(xml_paragraphs):
-                fast_rows = scan_paragraph_fast(doc, word_paras[word_idx], xml_paragraphs[xml_idx])
-                if fast_rows is not None:
-                    rows.extend(fast_rows)
-                    fast_ok += 1
-                    word_idx += 1
-                    xml_idx += 1
-                    continue
+            try:
+                current_para = word_paragraph(doc, word_idx)
 
-                resync = find_resync(word_texts, xml_texts, word_idx, xml_idx)
-                if resync is not None:
-                    word_skip, xml_skip = resync
-                    for offset in range(word_skip):
-                        rows.extend(scan_paragraph_fallback(doc, word_paras[word_idx + offset]))
-                        fallback_ok += 1
-                    word_idx += word_skip
-                    xml_idx += xml_skip
-                    skipped_xml += xml_skip
-                    resync_ok += 1
-                    continue
+                if xml_idx < len(xml_paragraphs):
+                    fast_rows = scan_paragraph_fast(doc, current_para, xml_paragraphs[xml_idx])
+                    if fast_rows is not None:
+                        rows.extend(fast_rows)
+                        fast_ok += 1
+                        word_idx += 1
+                        xml_idx += 1
+                        disconnect_retries = 0
+                        continue
 
-            rows.extend(scan_paragraph_fallback(doc, word_paras[word_idx]))
-            fallback_ok += 1
-            word_idx += 1
+                    resync = find_resync(word_texts, xml_texts, word_idx, xml_idx)
+                    if resync is not None:
+                        word_skip, xml_skip = resync
+                        for offset in range(word_skip):
+                            rows.extend(scan_paragraph_fallback(doc, word_paragraph(doc, word_idx + offset)))
+                            fallback_ok += 1
+                        word_idx += word_skip
+                        xml_idx += xml_skip
+                        skipped_xml += xml_skip
+                        resync_ok += 1
+                        disconnect_retries = 0
+                        continue
+
+                rows.extend(scan_paragraph_fallback(doc, current_para))
+                fallback_ok += 1
+                word_idx += 1
+                disconnect_retries = 0
+            except pywintypes.com_error as exc:
+                excerpt = paragraph_excerpt(word_texts[word_idx]) if word_idx < len(word_texts) else ""
+                print(f"Word COM disconnected at paragraph {word_idx + 1}/{total}.")
+                if excerpt:
+                    print(f"Paragraph excerpt: {excerpt}")
+                print(exc)
+
+                safe_close_doc(doc)
+                safe_quit_word(word)
+                doc = None
+                word = None
+
+                if disconnect_retries >= 1:
+                    raise RuntimeError(
+                        f"Scan incomplete: Word COM disconnected twice at paragraph {word_idx + 1}/{total}. "
+                        "No paragraph was skipped."
+                    ) from exc
+
+                print("Restarting Microsoft Word and retrying current paragraph...")
+                disconnect_retries += 1
+
+                try:
+                    word = start_word()
+                    doc = open_document(word, doc_path)
+                except Exception as reopen_exc:
+                    print("Cannot reopen Microsoft Word after disconnect.")
+                    print(reopen_exc)
+                    break
+
+        if word_idx >= total:
+            print(f"Progress: {total}/{total}")
 
         rows.sort(
             key=lambda x: (
@@ -482,10 +598,23 @@ def main() -> int:
         print(f"Rows: {len(rows)}")
         print(f"Saved to: {out_path}")
         return 0
+    except Exception as exc:
+        print("Scan failed.")
+        print(exc)
+        if rows:
+            try:
+                with open(incomplete_out_path, "w", encoding="utf-8-sig", newline="") as f:
+                    writer = csv.writer(f)
+                    writer.writerow(["页码", "行号", "位置", "问题", "内容"])
+                    writer.writerows(rows)
+                print(f"Incomplete report saved to: {incomplete_out_path}")
+            except Exception as save_exc:
+                print("Failed to save incomplete report.")
+                print(save_exc)
+        return 1
     finally:
-        if doc is not None:
-            doc.Close(False)
-        word.Quit()
+        safe_close_doc(doc)
+        safe_quit_word(word)
 
 
 if __name__ == "__main__":

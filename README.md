@@ -64,6 +64,12 @@ python bid-docx-checker.py "你的文档.docx"
 原文件名_scan_report.csv
 ```
 
+如果扫描过程中遇到 `Word COM` 连续断开等异常，程序会报错，并尽量额外保存：
+
+```text
+原文件名_scan_report_INCOMPLETE.csv
+```
+
 报告字段：
 
 - 页码
