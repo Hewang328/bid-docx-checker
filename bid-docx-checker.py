@@ -61,6 +61,21 @@ def is_non_chinese_punct(ch: str) -> bool:
     return len(ch) == 1 and unicodedata.category(ch).startswith("P") and ch not in CHINESE_PUNCT
 
 
+def is_punct(text: str, idx: int) -> bool:
+    if idx < 0 or idx >= len(text):
+        return False
+    ch = text[idx]
+    if ch in SKIP_CHARS:
+        return False
+    if ch == "." and is_decimal_point(text, idx):
+        return False
+    return len(ch) == 1 and unicodedata.category(ch).startswith("P")
+
+
+def has_adjacent_punct(text: str, idx: int) -> bool:
+    return is_punct(text, idx) and (is_punct(text, idx - 1) or is_punct(text, idx + 1))
+
+
 def has_space(text: str) -> bool:
     return any(ch in {" ", "\u00A0", "\u3000"} for ch in text)
 
@@ -374,9 +389,13 @@ def scan_paragraph_runs(doc, para_range, para_item):
             )
 
         for idx, ch in enumerate(run_text):
-            if ch == "." and is_decimal_point(run_text, idx):
-                continue
-            if not is_non_chinese_punct(ch):
+            text_idx = offset + idx
+            issues = []
+            if is_non_chinese_punct(ch) and not (ch == "." and is_decimal_point(xml_text, text_idx)):
+                issues.append("非中文标点")
+            if has_adjacent_punct(xml_text, text_idx):
+                issues.append("标点连续使用")
+            if not issues:
                 continue
             ch_range = doc.Range(run_start + idx, run_start + idx + 1)
             rows.append(
@@ -384,7 +403,7 @@ def scan_paragraph_runs(doc, para_range, para_item):
                     safe_info(ch_range, WD_ACTIVE_END_PAGE_NUMBER),
                     safe_info(ch_range, WD_FIRST_CHARACTER_LINE_NUMBER),
                     location,
-                    ["非中文标点"],
+                    issues,
                     ch,
                 )
             )
@@ -425,6 +444,8 @@ def scan_paragraph_charwise(doc, word_para):
         issues = detect_format_issues(ch_range)
         if is_non_chinese_punct(ch) and not (ch == "." and is_decimal_point(text, idx)):
             issues.append("非中文标点")
+        if has_adjacent_punct(text, idx):
+            issues.append("标点连续使用")
         if ch in {" ", "\u00A0", "\u3000"}:
             issues.append("文字内容不得有空格")
         if issues:

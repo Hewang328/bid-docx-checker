@@ -45,6 +45,7 @@ python bid-docx-checker.py "你的文档.docx"
 - 空格
 - 空段落
 - 非中文标点
+- 标点连续使用
 - 加粗
 - 加色
 - 倾斜
