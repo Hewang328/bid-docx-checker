@@ -1,6 +1,8 @@
 import argparse
 import csv
 import os
+import shutil
+import sys
 import unicodedata
 import zipfile
 import xml.etree.ElementTree as ET
@@ -51,6 +53,97 @@ CHINESE_PUNCT = {
 SKIP_CHARS = {"\r", "\n", "\x07"}
 RESYNC_LOOKAHEAD = 24
 RESYNC_ANCHOR_MATCHES = 2
+
+BAR_FILL = "\u2588"
+
+
+class ConsoleProgress:
+    """Single-line progress bar: [########          ]  42%
+
+    Filled part is drawn with block characters, the rest stays blank so the
+    black console background shows through as the "empty" half of the box.
+    Falls back to one line per 10% when the output is redirected.
+    """
+
+    def __init__(self, total, stream=None, enabled=None):
+        self.total = max(int(total), 0)
+        self.stream = stream if stream is not None else sys.stdout
+        self.enabled = self._is_rewritable() if enabled is None else bool(enabled)
+        self.width = self._bar_width()
+        self.last_percent = -1
+        self.last_decile = -1
+        self.dirty = False
+
+    def _is_rewritable(self):
+        try:
+            return bool(self.stream.isatty())
+        except Exception:
+            return False
+
+    def _bar_width(self):
+        columns = 80
+        if self.enabled:
+            try:
+                columns = shutil.get_terminal_size((80, 24)).columns
+            except Exception:
+                columns = 80
+        return max(10, min(40, columns - 12))
+
+    def _ratio(self, done):
+        if self.total <= 0:
+            return 1.0
+        return min(max(done / self.total, 0.0), 1.0)
+
+    def _percent(self, done):
+        if self.total <= 0 or done >= self.total:
+            return 100
+        return min(99, int(self._ratio(done) * 100))
+
+    def render(self, done):
+        percent = self._percent(done)
+        if percent >= 100:
+            filled = self.width
+        else:
+            filled = int(self._ratio(done) * self.width)
+        bar = BAR_FILL * filled + " " * (self.width - filled)
+        return "[{}] {:3d}%".format(bar, percent)
+
+    def clear(self):
+        if not self.enabled or not self.dirty:
+            return
+        self.stream.write("\r" + " " * (self.width + 7) + "\r")
+        self.stream.flush()
+        self.dirty = False
+
+    def update(self, done):
+        percent = self._percent(done)
+        if self.enabled:
+            if percent == self.last_percent:
+                return
+            self.last_percent = percent
+            self.stream.write("\r" + self.render(done))
+            self.stream.flush()
+            self.dirty = True
+            return
+
+        decile = percent // 10
+        if decile < 1 or decile == self.last_decile:
+            return
+        self.last_decile = decile
+        self.last_percent = percent
+        self.stream.write(self.render(done) + "\n")
+
+    def finish(self, done=None):
+        done = self.total if done is None else done
+        percent = self._percent(done)
+        if self.enabled:
+            self.stream.write("\r" + self.render(done) + "\n")
+            self.stream.flush()
+            self.dirty = False
+        elif percent == 100 and self.last_percent == 100:
+            return
+        else:
+            self.stream.write(self.render(done) + "\n")
 
 
 def local_name(tag: str) -> str:
@@ -510,6 +603,7 @@ def main() -> int:
 
     doc = None
     rows = []
+    progress = None
     try:
         doc = open_document(word, doc_path)
         word_texts = [normalize_paragraph_text(word_paragraph(doc, i).Range.Text) for i in range(int(doc.Paragraphs.Count))]
@@ -530,10 +624,10 @@ def main() -> int:
         word_idx = 0
         xml_idx = 0
         total = len(word_texts)
+        progress = ConsoleProgress(total)
         disconnect_retries = 0
         while word_idx < total:
-            if word_idx % 100 == 0:
-                print(f"Progress: {word_idx}/{total}")
+            progress.update(word_idx)
 
             try:
                 current_para = word_paragraph(doc, word_idx)
@@ -567,6 +661,7 @@ def main() -> int:
                 disconnect_retries = 0
             except pywintypes.com_error as exc:
                 excerpt = paragraph_excerpt(word_texts[word_idx]) if word_idx < len(word_texts) else ""
+                progress.clear()
                 print(f"Word COM disconnected at paragraph {word_idx + 1}/{total}.")
                 if excerpt:
                     print(f"Paragraph excerpt: {excerpt}")
@@ -594,8 +689,7 @@ def main() -> int:
                     print(reopen_exc)
                     break
 
-        if word_idx >= total:
-            print(f"Progress: {total}/{total}")
+        progress.finish(word_idx)
 
         rows.sort(
             key=lambda x: (
@@ -620,6 +714,8 @@ def main() -> int:
         print(f"Saved to: {out_path}")
         return 0
     except Exception as exc:
+        if progress is not None:
+            progress.clear()
         print("Scan failed.")
         print(exc)
         if rows:

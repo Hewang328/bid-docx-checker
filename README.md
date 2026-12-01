@@ -42,7 +42,11 @@ py -3.14 -m pip install pywin32
 
 1. 将 `run-bid-docx-checker.bat` 和 `bid-docx-checker.py` 放在同一目录。
 2. 把要检查的 `docx` 文件拖到 `run-bid-docx-checker.bat` 上。
-3. 等待扫描完成。
+3. 等待扫描完成，控制台会显示进度条，填满即结束：
+
+```text
+[████████████████                    ]  45%
+```
 
 也可以命令行运行：
 
