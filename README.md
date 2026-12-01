@@ -28,6 +28,16 @@ python --version
 pip install pywin32
 ```
 
+如果机器上装了多个 Python，`py` 默认可能指向没装 `pywin32` 的那个版本（典型报错
+`ModuleNotFoundError: No module named 'pywintypes'`）。此时装到指定版本即可：
+
+```bash
+py -3.14 -m pip install pywin32
+```
+
+`run-bid-docx-checker.bat` 会自动在已注册的 Python 版本中挑选一个能 import
+`pywin32` 的解释器来运行，所以只要任意一个版本装好了 `pywin32` 就能用。
+
 ## 使用方法
 
 1. 将 `run-bid-docx-checker.bat` 和 `bid-docx-checker.py` 放在同一目录。
