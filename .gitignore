@@ -1,0 +1,9 @@
+# Local tooling / assistant state
+.workbuddy/
+
+# Python
+__pycache__/
+*.pyc
+
+# Scan output
+*_scan_report*.csv
